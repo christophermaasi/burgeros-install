@@ -305,6 +305,27 @@ def select_latest(versions, promoted_only=False):
 CHANNEL_FOR_LICENSE = {'buyer': 'releases', 'stand': 'candidates', 'test': 'test'}
 
 
+# Номер списка (PLANS/BOX_RELEASE_LIST_SERIAL_PLAN.md, D-5): целое от 0 до 2**53 - 1, как у службы.
+# bool в Python — тоже int, поэтому отдельно.
+MAX_LIST_SERIAL = 2 ** 53 - 1
+
+
+def is_list_serial(value):
+    return isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= MAX_LIST_SERIAL
+
+
+def accepted_serial():
+    # Номер пишет служба обновления; испорченный файл — как будто его нет (D-4).
+    serial_file = os.path.join(STATE, 'release-list-serial')
+    if not os.path.exists(serial_file):
+        return 0
+    text = open(serial_file, encoding='utf-8', errors='replace').read().strip()
+    if not text.isascii() or not text.isdigit():
+        return 0
+    value = int(text)
+    return value if value <= MAX_LIST_SERIAL else 0
+
+
 def verify_list(data, signature, channel):
     try:
         listing = json.loads(data)
@@ -312,6 +333,8 @@ def verify_list(data, signature, channel):
         raise Refused('Список выпусков не читается')
     if listing.get('core') != LIST_CORE or not isinstance(listing.get('versions'), list):
         raise Refused('Список выпусков повреждён')
+    if 'serial' in listing and not is_list_serial(listing['serial']):
+        raise Refused('Список выпусков повреждён: номер списка')
     if listing.get('channel') != channel:
         raise Refused(f'Это список выпусков «{listing.get("channel")}», а этому серверу нужен «{channel}»')
     accepted = [key for key in newest_accepted() if key]
@@ -326,6 +349,11 @@ def verify_list(data, signature, channel):
     signer = key_in(keys, listing.get('signedBy'))
     if not verify(signer['pem'], data, signature):
         raise Refused('Подпись списка выпусков неверна')
+    # После подписи: список без номера — номер 0, повтор старого списка не проходит.
+    serial = listing.get('serial', 0)
+    remembered = accepted_serial()
+    if serial < remembered:
+        raise Refused(f'Список выпусков старше уже принятого (номер {serial}, принят {remembered})')
     seen = set()
     for entry in listing['versions']:
         parse_version(entry.get('version'))
@@ -995,6 +1023,10 @@ def main(argv):
             listing_sig = open(os.path.join(bundle_dir, 'releases.sig'), 'rb').read()
             source = None
         else:
+            # Выпуски забираются через git, а в урезанных образах Ubuntu у
+            # хостингов (FirstVDS, 10.11.2026) его нет — ставим сами.
+            if not sandboxed() and not shutil.which('git'):
+                apt_install(['git'])
             source = Releases(license_payload['repo'], deploy_key_file)
             source.fetch('+refs/heads/main:refs/heads/main')
             listing_bytes = source.show('refs/heads/main', 'releases.json')
