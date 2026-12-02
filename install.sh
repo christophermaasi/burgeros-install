@@ -74,8 +74,8 @@ def say(text):
 def parse_args(argv):
     options = {'mode': 'install', 'restore': None, 'continue': False, 'no_chain': False,
                'license_file': None, 'license': None, 'domain': None, 'email': None, 'from_file': None,
-               'stand': False, 'explain_select': None, 'installed': None}
-    flags = {'--continue': 'continue', '--no-chain': 'no_chain', '--stand': 'stand'}
+               'stand': False, 'candidate': False, 'explain_select': None, 'installed': None}
+    flags = {'--continue': 'continue', '--no-chain': 'no_chain', '--stand': 'stand', '--candidate': 'candidate'}
     # --license — сам блок прямо в команде: одна команда из письма покупателю,
     # без вопроса о блоке (решение владельца 24.10.2026).
     values = {'--license-file': 'license_file', '--license': 'license', '--domain': 'domain', '--email': 'email',
@@ -1003,6 +1003,10 @@ def main(argv):
             raise Refused('Ключ --stand — только с лицензионным блоком стенда (release:buyer add --stand).')
         if not options['stand'] and license_payload['kind'] == 'stand':
             raise Refused('Это лицензионный блок стенда выпусков — он ставится только с ключом --stand.')
+    # --candidate (B-100, продаж ещё нет): стенд ставится заново прямо на кандидата — когда
+    # обновить его кнопкой с прошлой продвинутой версии нельзя. Только стенд и только установка.
+    if options['candidate'] and not (options['stand'] and options['mode'] in ('install', 'restore')):
+        raise Refused('Ключ --candidate — только у стенда при установке или подъёме копии: bash install.sh --stand --candidate ...')
     say(f'Лицензия {license_payload["buyer"]} ({license_payload["name"]}) — подпись верна.')
 
     if options['mode'] != 'update':
@@ -1047,12 +1051,12 @@ def main(argv):
                 raise Refused(f'Версии копии {wanted} нет в списке выпусков этой лицензии')
             # Стенд поднимается прямо на кандидата только при первом наполнении,
             # пока продвинутых выпусков нет (BX-27); дальше — с продвинутой версии.
-            if chosen.get('status') != 'promoted' and \
+            if chosen.get('status') != 'promoted' and not options['candidate'] and \
                     any(entry.get('status') == 'promoted' for entry in listing['versions']):
                 raise Refused(f'Версия копии {wanted} — кандидат: на стенд он встаёт только кнопкой «Обновить». '
-                              'Поднимите стенд копией продвинутой версии.')
+                              'Поднимите стенд копией продвинутой версии или поставьте его заново на кандидата ключом --candidate.')
         else:
-            chosen = select_latest(listing['versions'], promoted_only=True)
+            chosen = select_latest(listing['versions'], promoted_only=not options['candidate'])
             if chosen is None and not promoted_only:
                 chosen = select_latest(listing['versions'])
             if chosen is None:
